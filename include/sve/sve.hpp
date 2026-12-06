@@ -47,6 +47,11 @@ namespace sve_impl {
         {
             return svcntp_b8(svptrue_b8(), pred);
         }
+        // the lane indices 0, 1, 2, ... (unsigned, of the lanes' size)
+        inline static auto lane_indices()
+        {
+            return svindex_u8(0, 1);
+        }
     };
 
     template <>
@@ -67,6 +72,11 @@ namespace sve_impl {
         inline static auto count(auto pred)
         {
             return svcntp_b16(svptrue_b16(), pred);
+        }
+        // the lane indices 0, 1, 2, ... (unsigned, of the lanes' size)
+        inline static auto lane_indices()
+        {
+            return svindex_u16(0, 1);
         }
     };
 
@@ -89,6 +99,11 @@ namespace sve_impl {
         {
             return svcntp_b32(svptrue_b32(), pred);
         }
+        // the lane indices 0, 1, 2, ... (unsigned, of the lanes' size)
+        inline static auto lane_indices()
+        {
+            return svindex_u32(0, 1);
+        }
     };
 
     template <>
@@ -109,6 +124,11 @@ namespace sve_impl {
         inline static auto count(auto pred)
         {
             return svcntp_b64(svptrue_b64(), pred);
+        }
+        // the lane indices 0, 1, 2, ... (unsigned, of the lanes' size)
+        inline static auto lane_indices()
+        {
+            return svindex_u64(0, 1);
         }
     };
 
@@ -924,6 +944,13 @@ namespace sve::experimental { inline namespace parallelism_v2 {
 
         template <typename T_, typename Abi_>
         inline friend simd<T_, Abi_> reverse(const simd<T_, Abi_>& x);
+
+        template <std::size_t G, typename T_, typename Abi_>
+        inline friend simd<T_, Abi_> swap_adjacent(const simd<T_, Abi_>& x);
+
+        template <std::size_t G, typename T_, typename Abi_>
+        inline friend simd<T_, Abi_> blend_adjacent(
+            const simd<T_, Abi_>& x, const simd<T_, Abi_>& y);
     };
 
     template <typename T, typename Abi>
@@ -1109,6 +1136,42 @@ namespace sve::experimental { inline namespace parallelism_v2 {
     inline simd<T_, Abi_> reverse(const simd<T_, Abi_>& x)
     {
         return svrev(x.vec);
+    }
+
+    // the adjacent groups of G lanes swapped: lane i is lane i ^ G of x (G is
+    // a power of two less than the size)
+    template <std::size_t G, typename T_, typename Abi_>
+    inline simd<T_, Abi_> swap_adjacent(const simd<T_, Abi_>& x)
+    {
+        static_assert(G != 0 && (G & (G - 1)) == 0 &&
+                G < simd<T_, Abi_>::size(),
+            "swap_adjacent: G must be a power of two less than the size");
+
+        using impl = sve_impl::simd_impl_<sizeof(T_)>;
+        auto const indices = impl::lane_indices();
+        using index_type = decltype(svlasta(impl::all_true(), indices));
+        return svtbl(x.vec,
+            sveor_x(impl::all_true(), indices, static_cast<index_type>(G)));
+    }
+
+    // the adjacent groups of G lanes taken from x and y alternately: lane i
+    // is lane i of y if i & G, of x otherwise (G is a power of two less than
+    // the size)
+    template <std::size_t G, typename T_, typename Abi_>
+    inline simd<T_, Abi_> blend_adjacent(
+        const simd<T_, Abi_>& x, const simd<T_, Abi_>& y)
+    {
+        static_assert(G != 0 && (G & (G - 1)) == 0 &&
+                G < simd<T_, Abi_>::size(),
+            "blend_adjacent: G must be a power of two less than the size");
+
+        using impl = sve_impl::simd_impl_<sizeof(T_)>;
+        auto const indices = impl::lane_indices();
+        using index_type = decltype(svlasta(impl::all_true(), indices));
+        auto const from_y = svcmpne(impl::all_true(),
+            svand_x(impl::all_true(), indices, static_cast<index_type>(G)),
+            static_cast<index_type>(0));
+        return svsel(from_y, y.vec, x.vec);
     }
 
     template <typename T, typename Abi>
