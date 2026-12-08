@@ -12,6 +12,7 @@ set (unit_tests
     index_series
     random
     permute
+    compress
 )
 
 foreach(unit_test ${unit_tests})

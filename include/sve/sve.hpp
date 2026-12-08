@@ -375,6 +375,44 @@ namespace sve_impl {
         inline static const Vector index0123 =
             svld1(sve_impl::simd_impl_<sizeof(double)>::all_true(), iota_array);
     };
+    // ----------------------------------------------------------------------
+    // compress for lanes of 1 and 2 bytes, which svcompact doesn't take: the
+    // lower and upper halves of the lanes are compacted as lanes of twice
+    // the size (zero extended) and narrowed again, the selected lanes of the
+    // upper half are spliced in after the ones of the lower half. The lanes
+    // after the selected ones are zero, as svcompact leaves them.
+    inline svuint16_t compress_u16(svbool_t pred, svuint16_t v)
+    {
+        svbool_t const pred_lo = svunpklo_b(pred);
+        svbool_t const pred_hi = svunpkhi_b(pred);
+        svuint32_t const lo = svcompact(pred_lo, svunpklo_u32(v));
+        svuint32_t const hi = svcompact(pred_hi, svunpkhi_u32(v));
+
+        svuint16_t const narrow_lo =
+            svuzp1_u16(svreinterpret_u16(lo), svreinterpret_u16(lo));
+        svuint16_t const narrow_hi =
+            svuzp1_u16(svreinterpret_u16(hi), svdup_u16(0));
+
+        uint64_t const count_lo = svcntp_b32(svptrue_b32(), pred_lo);
+        return svsplice_u16(
+            svwhilelt_b16_u64(0, count_lo), narrow_lo, narrow_hi);
+    }
+
+    inline svuint8_t compress_u8(svbool_t pred, svuint8_t v)
+    {
+        svbool_t const pred_lo = svunpklo_b(pred);
+        svbool_t const pred_hi = svunpkhi_b(pred);
+        svuint16_t const lo = compress_u16(pred_lo, svunpklo_u16(v));
+        svuint16_t const hi = compress_u16(pred_hi, svunpkhi_u16(v));
+
+        svuint8_t const narrow_lo =
+            svuzp1_u8(svreinterpret_u8(lo), svreinterpret_u8(lo));
+        svuint8_t const narrow_hi =
+            svuzp1_u8(svreinterpret_u8(hi), svdup_u8(0));
+
+        uint64_t const count_lo = svcntp_b16(svptrue_b16(), pred_lo);
+        return svsplice_u8(svwhilelt_b8_u64(0, count_lo), narrow_lo, narrow_hi);
+    }
 }    // namespace sve_impl
 
 namespace sve::experimental { inline namespace parallelism_v2 {
@@ -915,6 +953,10 @@ namespace sve::experimental { inline namespace parallelism_v2 {
             const simd_mask<T_, Abi_>& msk, const simd<T_, Abi_>& v);
 
         template <typename T_, typename Abi_>
+        inline friend simd<T_, Abi_> compress(
+            const simd<T_, Abi_>& v, const simd_mask<T_, Abi_>& msk);
+
+        template <typename T_, typename Abi_>
         inline friend simd<T_, Abi_> splice(const simd_mask<T_, Abi_>& msk,
             const simd<T_, Abi_>& x, const simd<T_, Abi_>& y);
 
@@ -1415,6 +1457,10 @@ namespace sve::experimental { inline namespace parallelism_v2 {
             const simd_mask<T_, Abi_>& msk, const simd<T_, Abi_>& v);
 
         template <typename T_, typename Abi_>
+        inline friend simd<T_, Abi_> compress(
+            const simd<T_, Abi_>& v, const simd_mask<T_, Abi_>& msk);
+
+        template <typename T_, typename Abi_>
         inline friend simd<T_, Abi_> splice(const simd_mask<T_, Abi_>& msk,
             const simd<T_, Abi_>& x, const simd<T_, Abi_>& y);
     };
@@ -1483,6 +1529,72 @@ namespace sve::experimental { inline namespace parallelism_v2 {
             "compact function only works with airthmetic types which\
          are atleast 4 bytes in size");
         return svcompact(msk.pred, v.vec);
+    }
+
+    // the lanes of v selected by msk, moved to the beginning in their order;
+    // the lanes after them are zero (as C++26 std::simd's compress)
+    template <typename T, typename Abi>
+    inline simd<T, Abi> compress(
+        const simd<T, Abi>& v, const simd_mask<T, Abi>& msk)
+    {
+        if constexpr (sizeof(T) >= 4)
+        {
+            return svcompact(msk.pred, v.vec);
+        }
+        else if constexpr (sizeof(T) == 2)
+        {
+            // (explicitly typed reinterprets: clang finds the overloads
+            // ambiguous for the fixed-length vector types)
+            svuint16_t bits;
+            if constexpr (std::is_floating_point_v<T> ||
+                std::is_same_v<T, float16_t>)
+            {
+                bits = svreinterpret_u16_f16(v.vec);
+            }
+            else if constexpr (std::is_signed_v<T>)
+            {
+                bits = svreinterpret_u16_s16(v.vec);
+            }
+            else
+            {
+                bits = v.vec;
+            }
+            svuint16_t const result = sve_impl::compress_u16(msk.pred, bits);
+            if constexpr (std::is_floating_point_v<T> ||
+                std::is_same_v<T, float16_t>)
+            {
+                return svreinterpret_f16(result);
+            }
+            else if constexpr (std::is_signed_v<T>)
+            {
+                return svreinterpret_s16(result);
+            }
+            else
+            {
+                return result;
+            }
+        }
+        else
+        {
+            svuint8_t bits;
+            if constexpr (std::is_signed_v<T>)
+            {
+                bits = svreinterpret_u8_s8(v.vec);
+            }
+            else
+            {
+                bits = v.vec;
+            }
+            svuint8_t const result = sve_impl::compress_u8(msk.pred, bits);
+            if constexpr (std::is_signed_v<T>)
+            {
+                return svreinterpret_s8(result);
+            }
+            else
+            {
+                return result;
+            }
+        }
     }
 
     template <typename T_, typename Abi_>
