@@ -4,9 +4,11 @@
 
 #include <arm_sve.h>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <iostream>
 #include <type_traits>
+#include <utility>
 #include <unistd.h>
 
 #if !defined(SVE_LEN)
@@ -1072,40 +1074,32 @@ namespace sve::experimental { inline namespace parallelism_v2 {
     template <typename T_, typename Abi_, typename Op = std::plus<>>
     inline simd<T_, Abi_> inclusive_scan(const simd<T_, Abi_>& x, Op op = {})
     {
+        // log2(size) steps: the lanes from Shift on are combined with the
+        // lane Shift below them (svext moves the lanes down by Shift,
+        // svsplice keeps the lanes below Shift and appends the combined ones)
         using simd_t = simd<T_, Abi_>;
+        using index_t = std::conditional_t<sizeof(T_) == 1, std::uint8_t,
+            std::conditional_t<sizeof(T_) == 2, std::uint16_t,
+                std::conditional_t<sizeof(T_) == 4, std::uint32_t,
+                    std::uint64_t>>>;
+
         auto x_vec = x.vec;
-        auto iota_vec = sve_impl::simd_impl<T_>::index0123;
-        auto local_all_true = x.all_true;
-        if constexpr (simd_t::size() >= 2)
-        {
-            x_vec = svsplice(svcmplt(local_all_true, iota_vec, T_(1)), x_vec,
-                op(simd_t(x_vec), simd_t(svext(x_vec, x_vec, 1))).vec);
-        }
-        if constexpr (simd_t::size() >= 4)
-        {
-            x_vec = svsplice(svcmplt(local_all_true, iota_vec, T_(2)), x_vec,
-                op(simd_t(x_vec), simd_t(svext(x_vec, x_vec, 2))).vec);
-        }
-        if constexpr (simd_t::size() >= 8)
-        {
-            x_vec = svsplice(svcmplt(local_all_true, iota_vec, T_(4)), x_vec,
-                op(simd_t(x_vec), simd_t(svext(x_vec, x_vec, 4))).vec);
-        }
-        if constexpr (simd_t::size() >= 16)
-        {
-            x_vec = svsplice(svcmplt(local_all_true, iota_vec, T_(8)), x_vec,
-                op(simd_t(x_vec), simd_t(svext(x_vec, x_vec, 8))).vec);
-        }
-        if constexpr (simd_t::size() >= 32)
-        {
-            x_vec = svsplice(svcmplt(local_all_true, iota_vec, T_(16)), x_vec,
-                op(simd_t(x_vec), simd_t(svext(x_vec, x_vec, 16))).vec);
-        }
-        if constexpr (simd_t::size() == 64)
-        {
-            x_vec = svsplice(svcmplt(local_all_true, iota_vec, T_(32)), x_vec,
-                op(simd_t(x_vec), simd_t(svext(x_vec, x_vec, 32))).vec);
-        }
+        auto const indices = sve_impl::simd_impl_<sizeof(T_)>::lane_indices();
+        auto const step = [&]<std::size_t Shift>(
+                              std::integral_constant<std::size_t, Shift>) {
+            if constexpr (Shift < simd_t::size())
+            {
+                x_vec = svsplice(
+                    svcmplt(x.all_true, indices, static_cast<index_t>(Shift)),
+                    x_vec,
+                    op(simd_t(x_vec), simd_t(svext(x_vec, x_vec, Shift))).vec);
+            }
+        };
+        // shifts 1, 2, 4, ..., 128: up to 256 lanes (bytes at 2048 bits)
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+            (step(std::integral_constant<std::size_t, std::size_t(1) << I>{}),
+                ...);
+        }(std::make_index_sequence<8>{});
         return x_vec;
     }
 
@@ -1113,9 +1107,9 @@ namespace sve::experimental { inline namespace parallelism_v2 {
     inline simd<T_, Abi_> exclusive_scan(
         const simd<T_, Abi_>& x, Op op = {}, T_ init = {})
     {
-        auto x_vec = x.vec;
-        x_vec = svinsr(x.vec, init);
-        return inclusive_scan(simd<T_, Abi_>(x_vec));
+        // init becomes lane 0 and the lanes of x move up by one; the
+        // inclusive scan of that is the exclusive scan of x
+        return inclusive_scan(simd<T_, Abi_>(svinsr(x.vec, init)), op);
     }
 
     template <typename T_, typename Abi_ = simd_abi::sve_abi>
